@@ -1,253 +1,142 @@
-import streamlit as st
-import pandas as pd
-import re
-from io import BytesIO
+import hashlib
 
-st.set_page_config(
-    page_title="Telugu Voter Text to Excel Converter",
-    page_icon="📄",
-    layout="wide"
-)
+import pandas as pd
+import streamlit as st
+
+import voter_parser as vp
+
+st.set_page_config(page_title="Voter List Text to Excel", page_icon="📄", layout="wide")
 
 st.markdown("""
     <style>
-    .main {
-        padding: 2rem;
-    }
-    .stButton>button {
-        width: 100%;
+    .stButton>button, .stDownloadButton>button {
         background-color: #0066cc;
         color: white;
         font-weight: bold;
-        padding: 0.5rem 1rem;
         border-radius: 0.5rem;
     }
-    .stButton>button:hover {
-        background-color: #0052a3;
-    }
-    h1 {
-        color: #0066cc;
-    }
-    .subtitle {
-        color: #666;
-        font-size: 1.1rem;
-        margin-bottom: 2rem;
-    }
+    .stButton>button:hover, .stDownloadButton>button:hover { background-color: #0052a3; color: white; }
+    h1 { color: #0066cc; }
+    .subtitle { color: #666; font-size: 1.1rem; margin-bottom: 1rem; }
     </style>
 """, unsafe_allow_html=True)
 
 with st.sidebar:
     st.header("📖 How to Use")
     st.markdown("""
-    ### Steps:
-    1. **Copy Text from PDF**: Open your PDF and copy all the text (Ctrl+A, Ctrl+C)
-    2. **Paste Text**: Paste the copied text into the text area
-    3. **Process Text**: Click the 'Process Text' button to extract data
-    4. **Preview Data**: Review the extracted voter information in the table
-    5. **Download Excel**: Click the download button to get your Excel file
-    
-    ### Extracted Data Fields:
-    - **S.No**: Serial Number
-    - **AC-PS-Serial**: Assembly Constituency - Polling Station - Serial Number
-    - **Voter ID**: Voter identification number
-    - **Voter Name**: Name of the voter
-    - **Father/Husband Name**: Parent or spouse name
-    - **House No**: Residence number
-    - **Age**: Voter's age
-    - **Gender**: Male (M) or Female (F)
+    1. **Copy the text** of the electoral roll PDF (Ctrl+A, Ctrl+C). English and
+       Telugu (తెలుగు) rolls both work, including OCR'd text.
+    2. **Paste** it in the box (or upload it as a `.txt` file).
+    3. Click **Process Text**.
+    4. Check the rows that have a note in the **Check** column.
+    5. **Download** the Excel (or CSV) file.
+
+    ### Columns
+    - **S.No**: serial number in the roll
+    - **Voter ID**: EPIC number
+    - **Name**, **Relation** (Father / Husband / Mother / Other) and **Relation Name**
+    - **House No**, **Age**, **Gender**
+    - **Section**, **Part No**, **Page**
+    - **Check**: what to verify for that row
+
+    ### Why some rows say "verify voter ID"
+    OCR'd text often prints a column's voter IDs away from their cards.
+    Those IDs are matched by position, so give them a quick look against the PDF.
     """)
 
-def clean_text(text):
-    lines = text.split('\n')
-    cleaned_lines = []
-    for line in lines:
-        if 'సంస్థ పేరు' in line or '& పేరు' in line:
-            continue
-        if re.match(r'^[A-Za-z]$', line.strip()):
-            continue
-        if 'పేజీ సంఖ' in line or 'SEC Telangana' in line:
-            continue
-        cleaned_lines.append(line)
-    return '\n'.join(cleaned_lines)
 
-def parse_voter_data(text):
-    cleaned_text = clean_text(text)
-    
-    voter_id_pattern = re.compile(r'ఓటరు\s*ఐడి\s*([A-Z]{3}\d{7})')
-    id_matches = list(voter_id_pattern.finditer(cleaned_text))
-    
-    seen_ids = set()
-    voters = []
-    serial = 0
-    
-    ac_ps_serial_re = re.compile(r'ఎ\.సి\s*-పి\.ఎస్\s*-\s*వరుస\s*సంఖ్య\.?\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)')
-    name_re = re.compile(r'పేరు\s*:\s*(.+?)(?=\n|తండ్రి|భర్త|వయసు)')
-    father_re = re.compile(r'తండ్రి\s*పేరు\s*:\s*(.*?)(?=\n|వయసు)')
-    husband_re = re.compile(r'భర్త\s*పేరు\s*:\s*(.*?)(?=\n|వయసు)')
-    age_gender_re = re.compile(r'వయసు\s*:\s*(\d{1,3})\s*లింగ\s*:\s*:?\s*([MF])')
-    door_re = re.compile(r'డోర్\s*నెం\s*\.?\s*:\s*(.+?)(?=\n|ఓటరు)')
-    
-    for i, m in enumerate(id_matches):
-        voter_id = m.group(1)
-        if voter_id in seen_ids:
-            continue
-        
-        if i == 0:
-            start = 0
-        else:
-            start = id_matches[i-1].end()
-        end = m.end()
-        block = cleaned_text[start:end]
-        
-        seen_ids.add(voter_id)
-        serial += 1
-        
-        ac_ps_match = ac_ps_serial_re.search(block)
-        if ac_ps_match:
-            ac_ps_serial = f"{ac_ps_match.group(1)} - {ac_ps_match.group(2)} - {ac_ps_match.group(3)}"
-        else:
-            ac_ps_serial = ''
-        
-        name_match = name_re.search(block)
-        name = name_match.group(1).strip() if name_match else ''
-        name = re.sub(r'\s+', ' ', name)
-        
-        father_match = father_re.search(block)
-        husband_match = husband_re.search(block)
-        if father_match:
-            relation = father_match.group(1).strip()
-        elif husband_match:
-            relation = husband_match.group(1).strip()
-        else:
-            relation = ''
-        relation = re.sub(r'\s+', ' ', relation)
-        
-        age_gender_match = age_gender_re.search(block)
-        age = age_gender_match.group(1) if age_gender_match else ''
-        gender = age_gender_match.group(2) if age_gender_match else ''
-        
-        door_match = door_re.search(block)
-        door = door_match.group(1).strip() if door_match else ''
-        door = re.sub(r'[^0-9A-Za-z\-/]', '', door)
-        
-        voters.append({
-            'S.No': serial,
-            'AC_PS_Serial': ac_ps_serial,
-            'Voter_ID': voter_id,
-            'Voter_Name': name,
-            'Father_Husband_Name': relation,
-            'House_No': door,
-            'Age': age,
-            'Gender': gender
-        })
-    
-    return voters
+def _digest(text):
+    return hashlib.sha1(text.encode("utf-8", "ignore")).hexdigest()
 
-def convert_to_excel(data):
-    df = pd.DataFrame(data)
-    df.columns = ['S.No', 'AC-PS-Serial', 'Voter ID', 'Voter Name', 'Father/Husband Name', 'House No', 'Age', 'Gender']
-    
-    output = BytesIO()
-    with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-        df.to_excel(writer, index=False, sheet_name='Voter Data')
-        
-        workbook = writer.book
-        worksheet = writer.sheets['Voter Data']
-        
-        header_format = workbook.add_format({
-            'bold': True,
-            'bg_color': '#0066cc',
-            'font_color': 'white',
-            'border': 1,
-            'align': 'center',
-            'valign': 'vcenter'
-        })
-        
-        for col_num, value in enumerate(df.columns.values):
-            worksheet.write(0, col_num, value, header_format)
-        
-        worksheet.set_column('A:A', 8)
-        worksheet.set_column('B:B', 18)
-        worksheet.set_column('C:C', 15)
-        worksheet.set_column('D:D', 30)
-        worksheet.set_column('E:E', 30)
-        worksheet.set_column('F:F', 15)
-        worksheet.set_column('G:G', 8)
-        worksheet.set_column('H:H', 10)
-    
-    output.seek(0)
-    return output
 
-st.title("📄 Telugu Voter Text to Excel Converter")
-st.markdown('<p class="subtitle">Paste copied text from Telugu voter PDF and convert to Excel format</p>', unsafe_allow_html=True)
+st.title("📄 Voter List Text to Excel")
+st.markdown('<p class="subtitle">Paste text copied from an electoral roll PDF '
+            '(English or Telugu) and download the voters as an Excel sheet.</p>', unsafe_allow_html=True)
 
-st.markdown("---")
-
-pasted_text = st.text_area(
+pasted = st.text_area(
     "Paste the copied text from your PDF here:",
     height=300,
-    placeholder="Copy all text from your PDF (Ctrl+A, Ctrl+C) and paste it here (Ctrl+V)..."
+    placeholder="Copy all text from your PDF (Ctrl+A, Ctrl+C) and paste it here (Ctrl+V)...",
 )
+uploaded = st.file_uploader("...or upload the copied text as a .txt file", type=["txt"])
 
-st.markdown("---")
+text = pasted or ""
+if not text.strip() and uploaded is not None:
+    text = uploaded.getvalue().decode("utf-8", errors="replace")
 
-if pasted_text and len(pasted_text.strip()) > 0:
-    st.success(f"✅ Text pasted successfully: **{len(pasted_text):,}** characters")
-    
-    col1, col2, col3 = st.columns([1, 1, 1])
-    with col2:
-        process_button = st.button("🔄 Process Text", use_container_width=True)
-    
-    if process_button:
-        with st.spinner("⏳ Processing voter data from pasted text..."):
-            voter_data = parse_voter_data(pasted_text)
-            
-            if voter_data:
-                st.session_state['voter_data'] = voter_data
-                st.session_state['processed'] = True
-                st.success(f"✅ Successfully extracted **{len(voter_data)}** voter records!")
-            else:
-                st.error("❌ No voter data found in the pasted text. Make sure you copied the text correctly from the PDF.")
+if st.session_state.get("source") not in (None, _digest(text)):
+    st.session_state.pop("result", None)  # input changed: old result no longer applies
+    st.session_state.pop("source", None)
 
-if 'processed' in st.session_state and st.session_state['processed']:
-    voter_data = st.session_state['voter_data']
-    
+if text.strip():
+    st.success(f"✅ Text ready: **{len(text):,}** characters ({vp.detect_language(text)})")
+    _, mid, _ = st.columns([1, 1, 1])
+    with mid:
+        if st.button("🔄 Process Text", width="stretch"):
+            with st.spinner("⏳ Extracting voter details..."):
+                st.session_state["result"] = vp.parse_voter_text(text)
+                st.session_state["source"] = _digest(text)
+
+result = st.session_state.get("result")
+if result is not None:
+    df = vp.to_dataframe(result.records)
     st.markdown("---")
-    st.subheader(f"📊 Extracted Voter Data ({len(voter_data)} records)")
-    
-    search_term = st.text_input("🔍 Search by Voter ID or Name:", "")
-    
-    df = pd.DataFrame(voter_data)
-    df.columns = ['S.No', 'AC-PS-Serial', 'Voter ID', 'Voter Name', 'Father/Husband Name', 'House No', 'Age', 'Gender']
-    
-    if search_term:
-        mask = df['Voter ID'].str.contains(search_term, case=False, na=False) | \
-               df['Voter Name'].str.contains(search_term, case=False, na=False)
-        df_display = df[mask]
-        st.write(f"Showing {len(df_display)} matching records")
-    else:
-        df_display = df
-    
-    st.dataframe(df_display, use_container_width=True, height=400)
-    
-    st.markdown("---")
-    col1, col2, col3 = st.columns([1, 2, 1])
-    with col2:
-        excel_file = convert_to_excel(voter_data)
+    if df.empty:
+        st.error("❌ No voter records found. Copy the voter-list pages "
+                 "(they contain 'Name:' / 'ఓటరు పేరు') and try again.")
+        for w in result.warnings:
+            st.warning(w)
+        st.stop()
+
+    flagged = df["Check"] != ""
+    st.subheader(f"📊 Extracted Voter Data ({len(df)} records)")
+    st.caption(f"Format: {result.fmt} · Language: {result.language}")
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    total = result.metadata.get("Electors (total)")
+    c1.metric("Voters extracted", len(df), help=f"The roll lists {total} electors." if total else None)
+    c2.metric("Male", int((df["Gender"] == "Male").sum()))
+    c3.metric("Female", int((df["Gender"] == "Female").sum()))
+    c4.metric("Third gender", int((df["Gender"] == "Third Gender").sum()))
+    c5.metric("Rows to check", int(flagged.sum()))
+
+    if result.metadata:
+        with st.expander("🗂️ Roll details (from the cover page)"):
+            st.table(pd.DataFrame(list(result.metadata.items()), columns=["Item", "Value"]))
+    for w in result.warnings:
+        st.warning(w)
+    if flagged.any():
+        st.info("Rows with a note in the **Check** column need a quick look at the PDF. "
+                "These rows are highlighted in the Excel file.")
+
+    f1, f2 = st.columns([3, 1])
+    search = f1.text_input("🔍 Search by Voter ID, name, relation or house number:", "")
+    only_flagged = f2.checkbox("Only rows to check", value=False)
+    view = df[flagged] if only_flagged else df
+    if search:
+        s = search.strip()
+        mask = pd.Series(False, index=view.index)
+        for col in ("Voter ID", "Name", "Relation Name", "House No"):
+            mask |= view[col].astype(str).str.contains(s, case=False, na=False, regex=False)
+        view = view[mask]
+        st.write(f"Showing {len(view)} matching records")
+    st.dataframe(view, width="stretch", height=450, hide_index=True)
+
+    d1, d2 = st.columns(2)
+    stem = f"voter_data_{len(df)}_records"
+    with d1:
         st.download_button(
             label="⬇️ Download Excel File",
-            data=excel_file,
-            file_name=f"voter_data_{len(voter_data)}_records.xlsx",
+            data=vp.to_excel_bytes(result),
+            file_name=f"{stem}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True
+            width="stretch",
         )
-    
-    st.markdown("---")
-    st.subheader("📈 Data Statistics")
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Total Voters", len(voter_data))
-    male_count = sum(1 for v in voter_data if v.get('Gender', '') == 'M')
-    col2.metric("Male (M)", male_count)
-    female_count = sum(1 for v in voter_data if v.get('Gender', '') == 'F')
-    col3.metric("Female (F)", female_count)
-    col4.metric("Gender Unknown", len(voter_data) - male_count - female_count)
+    with d2:
+        st.download_button(
+            label="⬇️ Download CSV File",
+            data=df.to_csv(index=False).encode("utf-8-sig"),  # BOM so Excel shows Telugu correctly
+            file_name=f"{stem}.csv",
+            mime="text/csv",
+            width="stretch",
+        )
